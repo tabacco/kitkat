@@ -218,7 +218,7 @@ const file_aggregated_aggregated_proto_rawDesc = "" +
 	"\x13partition_key_index\x18\x01 \x02(\x04R\x11partitionKeyIndex\x125\n" +
 	"\x17explicit_hash_key_index\x18\x02 \x01(\x04R\x14explicitHashKeyIndex\x12\x12\n" +
 	"\x04data\x18\x03 \x02(\fR\x04data\x12#\n" +
-	"\x04tags\x18\x04 \x03(\v2\x0f.aggregated.TagR\x04tagsB,Z*github.com/waltzofpearls/kitkat/aggregated"
+	"\x04tags\x18\x04 \x03(\v2\x0f.aggregated.TagR\x04tagsB&Z$github.com/tabacco/kitkat/aggregated"
 
 var (
 	file_aggregated_aggregated_proto_rawDescOnce sync.Once

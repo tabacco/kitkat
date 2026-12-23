@@ -1,6 +1,6 @@
 syntax = "proto2";
 package aggregated;
-option go_package = "github.com/waltzofpearls/kitkat/aggregated";
+option go_package = "github.com/tabacco/kitkat/aggregated";
 
 message AggregatedRecord {
   repeated string partition_key_table     = 1;

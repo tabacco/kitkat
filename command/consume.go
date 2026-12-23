@@ -8,7 +8,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kinesis"
 	"github.com/spf13/cobra"
-	"github.com/waltzofpearls/kitkat/consumer"
+	"github.com/tabacco/kitkat/consumer"
 )
 
 func init() {

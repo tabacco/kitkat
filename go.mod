@@ -1,4 +1,4 @@
-module github.com/waltzofpearls/kitkat
+module github.com/tabacco/kitkat
 
 go 1.27
 
