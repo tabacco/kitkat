@@ -54,7 +54,7 @@ func New() *Consumer {
 func (c *Consumer) Read() error {
 	atTimestamp, err := c.timestamp()
 	if err != nil {
-		return fmt.Errorf("--since needs to be in RFC3339 format. %s", err)
+		return err
 	}
 
 	for _, stream := range strings.Split(c.Stream, ",") {
@@ -64,21 +64,22 @@ func (c *Consumer) Read() error {
 	return <-c.errChan
 }
 
-func (c *Consumer) timestamp() (time.Time, error) {
-	var (
-		timestamp time.Time
-		err       error
-	)
-	if c.Iterator == "AT_TIMESTAMP" && c.Since != "" {
-		timestamp, err = time.Parse(time.RFC3339, c.Since)
+func (c *Consumer) timestamp() (*time.Time, error) {
+	if c.Iterator != "AT_TIMESTAMP" {
+		return nil, nil
 	}
-	return timestamp, err
+	if c.Since == "" {
+		return nil, fmt.Errorf("--since is required when iterator type is AT_TIMESTAMP")
+	}
+	t, err := time.Parse(time.RFC3339, c.Since)
+	if err != nil {
+		return nil, fmt.Errorf("--since needs to be in RFC3339 format. %s", err)
+	}
+	return &t, nil
 }
 
-func (c *Consumer) readOneStream(stream string, atTimestamp time.Time) {
-	kinesisStream, err := c.Client.DescribeStream(context.TODO(), &kinesis.DescribeStreamInput{
-		StreamName: aws.String(stream),
-	})
+func (c *Consumer) readOneStream(stream string, atTimestamp *time.Time) {
+	kinesisStream, err := c.describeStream(stream)
 	if err != nil {
 		c.errChan <- fmt.Errorf("failed to describe stream. %s", err)
 		return
@@ -87,6 +88,27 @@ func (c *Consumer) readOneStream(stream string, atTimestamp time.Time) {
 	for _, shard := range kinesisStream.StreamDescription.Shards {
 		go c.readOneShard(stream, shard, atTimestamp)
 	}
+}
+
+// describeStream returns the stream description with every shard;
+// DescribeStream returns at most 100 shards per call.
+func (c *Consumer) describeStream(stream string) (*kinesis.DescribeStreamOutput, error) {
+	input := &kinesis.DescribeStreamInput{StreamName: aws.String(stream)}
+	out, err := c.Client.DescribeStream(context.TODO(), input)
+	if err != nil {
+		return nil, err
+	}
+	desc := out.StreamDescription
+	for aws.ToBool(desc.HasMoreShards) && len(desc.Shards) > 0 {
+		input.ExclusiveStartShardId = desc.Shards[len(desc.Shards)-1].ShardId
+		page, err := c.Client.DescribeStream(context.TODO(), input)
+		if err != nil {
+			return nil, err
+		}
+		desc.Shards = append(desc.Shards, page.StreamDescription.Shards...)
+		desc.HasMoreShards = page.StreamDescription.HasMoreShards
+	}
+	return out, nil
 }
 
 func (c *Consumer) printStreamInfo(stream *kinesis.DescribeStreamOutput) {
@@ -121,7 +143,7 @@ func (c *Consumer) closed(shard types.Shard) bool {
 	return shard.SequenceNumberRange.EndingSequenceNumber != nil
 }
 
-func (c *Consumer) readOneShard(stream string, shard types.Shard, atTimestamp time.Time) {
+func (c *Consumer) readOneShard(stream string, shard types.Shard, atTimestamp *time.Time) {
 	if c.closed(shard) {
 		return
 	}
@@ -130,7 +152,7 @@ func (c *Consumer) readOneShard(stream string, shard types.Shard, atTimestamp ti
 		ShardId:           shard.ShardId,
 		ShardIteratorType: types.ShardIteratorType(c.Iterator),
 		StreamName:        aws.String(stream),
-		Timestamp:         aws.Time(atTimestamp),
+		Timestamp:         atTimestamp,
 	})
 	if err != nil {
 		c.errChan <- fmt.Errorf("failed to get iterator. %s", err)
@@ -138,6 +160,12 @@ func (c *Consumer) readOneShard(stream string, shard types.Shard, atTimestamp ti
 	}
 	iterator := iteratorOutput.ShardIterator
 	for {
+		if iterator == nil {
+			c.errChan <- fmt.Errorf(
+				"shard %s of stream %s was closed (stream resharded); restart to read the new shards",
+				aws.ToString(shard.ShardId), stream)
+			return
+		}
 		iterator, err = c.printRecords(iterator, stream, shard)
 		if err != nil {
 			c.errChan <- fmt.Errorf(
@@ -157,15 +185,20 @@ func (c *Consumer) printRecords(iterator *string, stream string, shard types.Sha
 	if err != nil {
 		return nil, err
 	}
+	// One write per batch: fewer syscalls, and batches from concurrent shards don't interleave.
+	var buf bytes.Buffer
 	for _, record := range records.Records {
 		if isAggregated(record) {
 			deaggregated := deaggregate(record)
 			for _, r := range deaggregated {
-				printOneRecord(c.out, stream, shard, r, c.Compress, c.Verbose)
+				printOneRecord(&buf, stream, shard, r, c.Compress, c.Verbose)
 			}
 		} else {
-			printOneRecord(c.out, stream, shard, record, c.Compress, c.Verbose)
+			printOneRecord(&buf, stream, shard, record, c.Compress, c.Verbose)
 		}
+	}
+	if _, err := c.out.Write(buf.Bytes()); err != nil {
+		return nil, err
 	}
 	return records.NextShardIterator, nil
 }
@@ -174,20 +207,33 @@ var isAggregated = func(record types.Record) bool {
 	return bytes.HasPrefix(record.Data, magicNumber)
 }
 
+// deaggregate unpacks a KPL aggregated record. Like the KCL, anything that
+// is not a well-formed aggregate is returned unchanged as a plain record.
 var deaggregate = func(record types.Record) []types.Record {
+	plain := []types.Record{record}
+	if len(record.Data) < len(magicNumber)+md5.Size {
+		return plain
+	}
 	src := record.Data[len(magicNumber) : len(record.Data)-md5.Size]
+	checksum := md5.Sum(src)
+	if !bytes.Equal(checksum[:], record.Data[len(record.Data)-md5.Size:]) {
+		return plain
+	}
 	dest := new(aggregated.AggregatedRecord)
-	err := proto.Unmarshal(src, dest)
-	if err != nil {
-		return []types.Record{}
+	if err := proto.Unmarshal(src, dest); err != nil {
+		return plain
 	}
 	records := make([]types.Record, len(dest.Records))
 	for i, r := range dest.Records {
+		keyIndex := r.GetPartitionKeyIndex()
+		if keyIndex >= uint64(len(dest.PartitionKeyTable)) {
+			return plain
+		}
 		records[i] = types.Record{
 			ApproximateArrivalTimestamp: record.ApproximateArrivalTimestamp,
 			Data:                        r.GetData(),
 			EncryptionType:              record.EncryptionType,
-			PartitionKey:                aws.String(dest.PartitionKeyTable[r.GetPartitionKeyIndex()]),
+			PartitionKey:                aws.String(dest.PartitionKeyTable[keyIndex]),
 			SequenceNumber:              record.SequenceNumber,
 		}
 	}

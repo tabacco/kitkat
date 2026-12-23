@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kinesis"
@@ -34,6 +35,8 @@ func New() *Producer {
 
 func (p *Producer) Write() error {
 	scanner := bufio.NewScanner(p.Source)
+	// The default 64 KiB line limit is well below the Kinesis record size limit.
+	scanner.Buffer(nil, 10<<20)
 	for scanner.Scan() {
 		p.write(scanner.Text())
 	}
@@ -47,7 +50,7 @@ func (p *Producer) write(message string) {
 		PartitionKey: aws.String(p.partitionKey()),
 	})
 	if err != nil {
-		fmt.Println("ERROR:", err)
+		fmt.Fprintln(os.Stderr, "ERROR:", err)
 		return
 	}
 	if p.Verbose {
