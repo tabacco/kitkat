@@ -2,6 +2,7 @@ package consumer
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"errors"
 	"fmt"
@@ -9,30 +10,29 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go/service/kinesis"
-	"github.com/aws/aws-sdk-go/service/kinesis/kinesisiface"
-	"github.com/golang/protobuf/proto"
+	"github.com/aws/aws-sdk-go-v2/service/kinesis"
+	"github.com/aws/aws-sdk-go-v2/service/kinesis/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/waltzofpearls/kitkat/aggregated"
+	"github.com/tabacco/kitkat/aggregated"
+	"google.golang.org/protobuf/proto"
 )
 
 type mockKinesis struct {
-	kinesisiface.KinesisAPI
 	describeStreamFunc   func(*kinesis.DescribeStreamInput) (*kinesis.DescribeStreamOutput, error)
 	getShardIteratorFunc func(*kinesis.GetShardIteratorInput) (*kinesis.GetShardIteratorOutput, error)
 	getRecordsFunc       func(*kinesis.GetRecordsInput) (*kinesis.GetRecordsOutput, error)
 }
 
-func (k *mockKinesis) DescribeStream(input *kinesis.DescribeStreamInput) (*kinesis.DescribeStreamOutput, error) {
+func (k *mockKinesis) DescribeStream(_ context.Context, input *kinesis.DescribeStreamInput, _ ...func(*kinesis.Options)) (*kinesis.DescribeStreamOutput, error) {
 	return k.describeStreamFunc(input)
 }
 
-func (k *mockKinesis) GetShardIterator(input *kinesis.GetShardIteratorInput) (*kinesis.GetShardIteratorOutput, error) {
+func (k *mockKinesis) GetShardIterator(_ context.Context, input *kinesis.GetShardIteratorInput, _ ...func(*kinesis.Options)) (*kinesis.GetShardIteratorOutput, error) {
 	return k.getShardIteratorFunc(input)
 }
 
-func (k *mockKinesis) GetRecords(input *kinesis.GetRecordsInput) (*kinesis.GetRecordsOutput, error) {
+func (k *mockKinesis) GetRecords(_ context.Context, input *kinesis.GetRecordsInput, _ ...func(*kinesis.Options)) (*kinesis.GetRecordsOutput, error) {
 	return k.getRecordsFunc(input)
 }
 
@@ -44,7 +44,7 @@ func TestRead(t *testing.T) {
 		iterator       string
 		since          string
 		stream         string
-		mockClient     kinesisiface.KinesisAPI
+		mockClient     KinesisAPI
 		expectAnyError bool
 	}{
 		{
@@ -71,10 +71,10 @@ func TestRead(t *testing.T) {
 			mockClient: &mockKinesis{
 				describeStreamFunc: func(input *kinesis.DescribeStreamInput) (*kinesis.DescribeStreamOutput, error) {
 					return &kinesis.DescribeStreamOutput{
-						StreamDescription: &kinesis.StreamDescription{
-							Shards: []*kinesis.Shard{
-								&kinesis.Shard{
-									SequenceNumberRange: &kinesis.SequenceNumberRange{
+						StreamDescription: &types.StreamDescription{
+							Shards: []types.Shard{
+								{
+									SequenceNumberRange: &types.SequenceNumberRange{
 										EndingSequenceNumber: &fakeEndingSeqNum,
 									},
 								},
@@ -114,27 +114,27 @@ func TestPrintStreamInfo(t *testing.T) {
 
 	fakeStreamName := "fake-stream-name"
 	fakeStreamCreationTimestamp := time.Now()
-	fakeEncryptionType := "fake-encryption-type"
-	fakeRetentionPeriodHours := int64(336)
+	fakeEncryptionType := types.EncryptionTypeKms
+	fakeRetentionPeriodHours := int32(336)
 	fakeEndingSeqNum := "fake-ending-sequence-number"
 
 	c.printStreamInfo(&kinesis.DescribeStreamOutput{
-		StreamDescription: &kinesis.StreamDescription{
+		StreamDescription: &types.StreamDescription{
 			StreamName:              &fakeStreamName,
 			StreamCreationTimestamp: &fakeStreamCreationTimestamp,
-			EncryptionType:          &fakeEncryptionType,
+			EncryptionType:          fakeEncryptionType,
 			RetentionPeriodHours:    &fakeRetentionPeriodHours,
-			Shards: []*kinesis.Shard{
+			Shards: []types.Shard{
 				// 2 active shards
-				&kinesis.Shard{
-					SequenceNumberRange: &kinesis.SequenceNumberRange{},
+				{
+					SequenceNumberRange: &types.SequenceNumberRange{},
 				},
-				&kinesis.Shard{
-					SequenceNumberRange: &kinesis.SequenceNumberRange{},
+				{
+					SequenceNumberRange: &types.SequenceNumberRange{},
 				},
 				// 1 closed shard
-				&kinesis.Shard{
-					SequenceNumberRange: &kinesis.SequenceNumberRange{
+				{
+					SequenceNumberRange: &types.SequenceNumberRange{
 						EndingSequenceNumber: &fakeEndingSeqNum,
 					},
 				},
@@ -145,7 +145,7 @@ func TestPrintStreamInfo(t *testing.T) {
 
 	assert.Regexp(t, "Stream name:.+"+fakeStreamName, out)
 	assert.Regexp(t, "Created at:.+"+fakeStreamCreationTimestamp.Format(time.RFC1123), out)
-	assert.Regexp(t, "Encryption:.+"+fakeEncryptionType, out)
+	assert.Regexp(t, "Encryption:.+"+string(fakeEncryptionType), out)
 	assert.Regexp(t, "Retention:.+336.+hours", out)
 	assert.Regexp(t, "Active:.+2.+shards", out)
 	assert.Regexp(t, "Closed:.+1.+shards", out)
@@ -158,7 +158,7 @@ func TestReadOneShard(t *testing.T) {
 	cases := []struct {
 		name           string
 		verbose        bool
-		mockClient     kinesisiface.KinesisAPI
+		mockClient     KinesisAPI
 		expectAnyError bool
 	}{
 		{
@@ -192,9 +192,9 @@ func TestReadOneShard(t *testing.T) {
 		c := New()
 		c.Verbose = test.verbose
 		c.Client = test.mockClient
-		c.readOneShard("fake-stream", &kinesis.Shard{
+		c.readOneShard("fake-stream", types.Shard{
 			ShardId:             &fakeShardID,
-			SequenceNumberRange: &kinesis.SequenceNumberRange{},
+			SequenceNumberRange: &types.SequenceNumberRange{},
 		}, time.Now())
 		err := <-c.errChan
 		if test.expectAnyError {
@@ -210,9 +210,9 @@ func TestPrintRecords(t *testing.T) {
 
 	cases := []struct {
 		name             string
-		mockClient       kinesisiface.KinesisAPI
-		mockIsAggregated func(*kinesis.Record) bool
-		mockDeaggregate  func(*kinesis.Record) []*kinesis.Record
+		mockClient       KinesisAPI
+		mockIsAggregated func(types.Record) bool
+		mockDeaggregate  func(types.Record) []types.Record
 		expectAnyError   bool
 		expectedOutput   string
 	}{
@@ -230,19 +230,19 @@ func TestPrintRecords(t *testing.T) {
 			mockClient: &mockKinesis{
 				getRecordsFunc: func(input *kinesis.GetRecordsInput) (*kinesis.GetRecordsOutput, error) {
 					return &kinesis.GetRecordsOutput{
-						Records: []*kinesis.Record{
-							&kinesis.Record{
+						Records: []types.Record{
+							{
 								Data: []byte("aggregated"),
 							},
 						},
 					}, nil
 				},
 			},
-			mockIsAggregated: func(record *kinesis.Record) bool {
+			mockIsAggregated: func(record types.Record) bool {
 				return true
 			},
-			mockDeaggregate: func(record *kinesis.Record) []*kinesis.Record {
-				return []*kinesis.Record{record}
+			mockDeaggregate: func(record types.Record) []types.Record {
+				return []types.Record{record}
 			},
 			expectAnyError: false,
 			expectedOutput: "aggregated\n",
@@ -252,15 +252,15 @@ func TestPrintRecords(t *testing.T) {
 			mockClient: &mockKinesis{
 				getRecordsFunc: func(input *kinesis.GetRecordsInput) (*kinesis.GetRecordsOutput, error) {
 					return &kinesis.GetRecordsOutput{
-						Records: []*kinesis.Record{
-							&kinesis.Record{
+						Records: []types.Record{
+							{
 								Data: []byte("plain text"),
 							},
 						},
 					}, nil
 				},
 			},
-			mockIsAggregated: func(record *kinesis.Record) bool {
+			mockIsAggregated: func(record types.Record) bool {
 				return false
 			},
 			expectAnyError: false,
@@ -283,10 +283,10 @@ func TestPrintRecords(t *testing.T) {
 		}()
 		isAggregated = test.mockIsAggregated
 		deaggregate = test.mockDeaggregate
-		printOneRecord = func(out io.Writer, stream string, shard *kinesis.Shard, record *kinesis.Record, compress string, verbose bool) {
+		printOneRecord = func(out io.Writer, stream string, shard types.Shard, record types.Record, compress string, verbose bool) {
 			fmt.Fprintln(out, string(record.Data))
 		}
-		_, err := c.printRecords(&fakeIterator, "fake-stream", new(kinesis.Shard))
+		_, err := c.printRecords(&fakeIterator, "fake-stream", types.Shard{})
 		if test.expectAnyError {
 			assert.Error(t, err, "test [%s] failed", test.name)
 		} else {
@@ -315,7 +315,7 @@ func TestIsAggregated(t *testing.T) {
 	}
 
 	for _, test := range cases {
-		actual := isAggregated(&kinesis.Record{
+		actual := isAggregated(types.Record{
 			Data: test.input,
 		})
 		assert.Equal(t, test.expected, actual, "test [%s] failed", test.name)
@@ -325,12 +325,12 @@ func TestIsAggregated(t *testing.T) {
 func TestDeaggregate(t *testing.T) {
 	key1 := "key1"
 	key2 := "key2"
-	input := []*kinesis.Record{
-		&kinesis.Record{
+	input := []types.Record{
+		{
 			PartitionKey: &key1,
 			Data:         []byte("record1"),
 		},
-		&kinesis.Record{
+		{
 			PartitionKey: &key2,
 			Data:         []byte("record2"),
 		},
@@ -343,7 +343,7 @@ func TestDeaggregate(t *testing.T) {
 	assert.Equal(t, input, deaggregated)
 }
 
-func createAggregateRecord(input []*kinesis.Record) (*kinesis.Record, error) {
+func createAggregateRecord(input []types.Record) (types.Record, error) {
 	var (
 		keys    []string
 		records []*aggregated.Record
@@ -362,7 +362,7 @@ func createAggregateRecord(input []*kinesis.Record) (*kinesis.Record, error) {
 		Records:           records,
 	})
 	if err != nil {
-		return nil, err
+		return types.Record{}, err
 	}
 
 	md5Hash := md5.New()
@@ -371,7 +371,7 @@ func createAggregateRecord(input []*kinesis.Record) (*kinesis.Record, error) {
 	data = append(magicNumber, data...)
 	data = append(data, checkSum...)
 
-	return &kinesis.Record{
+	return types.Record{
 		Data: data,
 	}, nil
 }
@@ -385,15 +385,15 @@ func TestPrintOneRecord(t *testing.T) {
 		name     string
 		verbose  bool
 		stream   string
-		shard    *kinesis.Shard
-		record   *kinesis.Record
+		shard    types.Shard
+		record   types.Record
 		expected string
 		compress string
 	}{
 		{
 			name:    "non verbose mode",
 			verbose: false,
-			record: &kinesis.Record{
+			record: types.Record{
 				ApproximateArrivalTimestamp: &fakeTimestamp,
 				Data:                        fakeData,
 			},
@@ -407,10 +407,10 @@ func TestPrintOneRecord(t *testing.T) {
 			name:    "verbose mode",
 			verbose: true,
 			stream:  "fake-stream",
-			shard: &kinesis.Shard{
+			shard: types.Shard{
 				ShardId: &fakeShardID,
 			},
-			record: &kinesis.Record{
+			record: types.Record{
 				ApproximateArrivalTimestamp: &fakeTimestamp,
 				SequenceNumber:              &fakeSequenceNumber,
 				Data:                        fakeData,

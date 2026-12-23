@@ -1,6 +1,6 @@
 package main
 
-import "github.com/waltzofpearls/kitkat/command"
+import "github.com/tabacco/kitkat/command"
 
 func main() {
 	command.Execute()

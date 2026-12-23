@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install protoc and protoc-gen-go
+        run: |
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler
+          # no @version: uses the protobuf version pinned in go.mod
+          go install google.golang.org/protobuf/cmd/protoc-gen-go
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: make build
+      - name: Check generated code is up to date
+        # -I '^//' ignores the header, which records the protoc version
+        run: git diff --exit-code -I '^//' -- aggregated
+      - run: make test

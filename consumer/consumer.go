@@ -3,35 +3,42 @@ package consumer
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/md5"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/kinesis"
-	"github.com/aws/aws-sdk-go/service/kinesis/kinesisiface"
-	"github.com/golang/protobuf/proto"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/kinesis"
+	"github.com/aws/aws-sdk-go-v2/service/kinesis/types"
 	"github.com/olekukonko/tablewriter"
-	"github.com/waltzofpearls/kitkat/aggregated"
+	"github.com/tabacco/kitkat/aggregated"
+	"google.golang.org/protobuf/proto"
 )
 
 var magicNumber = []byte{0xF3, 0x89, 0x9A, 0xC2}
+
+// KinesisAPI is the subset of the kinesis client used by Consumer.
+type KinesisAPI interface {
+	DescribeStream(context.Context, *kinesis.DescribeStreamInput, ...func(*kinesis.Options)) (*kinesis.DescribeStreamOutput, error)
+	GetShardIterator(context.Context, *kinesis.GetShardIteratorInput, ...func(*kinesis.Options)) (*kinesis.GetShardIteratorOutput, error)
+	GetRecords(context.Context, *kinesis.GetRecordsInput, ...func(*kinesis.Options)) (*kinesis.GetRecordsOutput, error)
+}
 
 type Consumer struct {
 	Stream   string
 	Region   string
 	Iterator string
-	Limit    int64
+	Limit    int32
 	Interval int64
 	Since    string
 	Compress string
 	Verbose  bool
 
-	Client kinesisiface.KinesisAPI
+	Client KinesisAPI
 
 	out     io.Writer
 	errChan chan error
@@ -54,10 +61,7 @@ func (c *Consumer) Read() error {
 		c.readOneStream(stream, atTimestamp)
 	}
 
-	select {
-	case err := <-c.errChan:
-		return err
-	}
+	return <-c.errChan
 }
 
 func (c *Consumer) timestamp() (time.Time, error) {
@@ -72,7 +76,7 @@ func (c *Consumer) timestamp() (time.Time, error) {
 }
 
 func (c *Consumer) readOneStream(stream string, atTimestamp time.Time) {
-	kinesisStream, err := c.Client.DescribeStream(&kinesis.DescribeStreamInput{
+	kinesisStream, err := c.Client.DescribeStream(context.TODO(), &kinesis.DescribeStreamInput{
 		StreamName: aws.String(stream),
 	})
 	if err != nil {
@@ -99,12 +103,12 @@ func (c *Consumer) printStreamInfo(stream *kinesis.DescribeStreamOutput) {
 		}
 	}
 	data := [][]string{
-		[]string{"Stream name:", *desc.StreamName},
-		[]string{"Created at:", (*desc.StreamCreationTimestamp).Format(time.RFC1123)},
-		[]string{"Encryption:", *desc.EncryptionType},
-		[]string{"Retention:", fmt.Sprintf("%d hours", *desc.RetentionPeriodHours)},
-		[]string{"Active:", fmt.Sprintf("%d shards", active)},
-		[]string{"Closed:", fmt.Sprintf("%d shards", closed)},
+		{"Stream name:", aws.ToString(desc.StreamName)},
+		{"Created at:", aws.ToTime(desc.StreamCreationTimestamp).Format(time.RFC1123)},
+		{"Encryption:", string(desc.EncryptionType)},
+		{"Retention:", fmt.Sprintf("%d hours", aws.ToInt32(desc.RetentionPeriodHours))},
+		{"Active:", fmt.Sprintf("%d shards", active)},
+		{"Closed:", fmt.Sprintf("%d shards", closed)},
 	}
 	table := tablewriter.NewWriter(c.out)
 	for _, v := range data {
@@ -113,18 +117,18 @@ func (c *Consumer) printStreamInfo(stream *kinesis.DescribeStreamOutput) {
 	table.Render()
 }
 
-func (c *Consumer) closed(shard *kinesis.Shard) bool {
+func (c *Consumer) closed(shard types.Shard) bool {
 	return shard.SequenceNumberRange.EndingSequenceNumber != nil
 }
 
-func (c *Consumer) readOneShard(stream string, shard *kinesis.Shard, atTimestamp time.Time) {
+func (c *Consumer) readOneShard(stream string, shard types.Shard, atTimestamp time.Time) {
 	if c.closed(shard) {
 		return
 	}
 
-	iteratorOutput, err := c.Client.GetShardIterator(&kinesis.GetShardIteratorInput{
+	iteratorOutput, err := c.Client.GetShardIterator(context.TODO(), &kinesis.GetShardIteratorInput{
 		ShardId:           shard.ShardId,
-		ShardIteratorType: aws.String(c.Iterator),
+		ShardIteratorType: types.ShardIteratorType(c.Iterator),
 		StreamName:        aws.String(stream),
 		Timestamp:         aws.Time(atTimestamp),
 	})
@@ -145,10 +149,10 @@ func (c *Consumer) readOneShard(stream string, shard *kinesis.Shard, atTimestamp
 	}
 }
 
-func (c *Consumer) printRecords(iterator *string, stream string, shard *kinesis.Shard) (*string, error) {
-	records, err := c.Client.GetRecords(&kinesis.GetRecordsInput{
+func (c *Consumer) printRecords(iterator *string, stream string, shard types.Shard) (*string, error) {
+	records, err := c.Client.GetRecords(context.TODO(), &kinesis.GetRecordsInput{
 		ShardIterator: iterator,
-		Limit:         &c.Limit,
+		Limit:         aws.Int32(c.Limit),
 	})
 	if err != nil {
 		return nil, err
@@ -166,24 +170,24 @@ func (c *Consumer) printRecords(iterator *string, stream string, shard *kinesis.
 	return records.NextShardIterator, nil
 }
 
-var isAggregated = func(record *kinesis.Record) bool {
+var isAggregated = func(record types.Record) bool {
 	return bytes.HasPrefix(record.Data, magicNumber)
 }
 
-var deaggregate = func(record *kinesis.Record) []*kinesis.Record {
+var deaggregate = func(record types.Record) []types.Record {
 	src := record.Data[len(magicNumber) : len(record.Data)-md5.Size]
 	dest := new(aggregated.AggregatedRecord)
 	err := proto.Unmarshal(src, dest)
 	if err != nil {
-		return []*kinesis.Record{}
+		return []types.Record{}
 	}
-	records := make([]*kinesis.Record, len(dest.Records))
+	records := make([]types.Record, len(dest.Records))
 	for i, r := range dest.Records {
-		records[i] = &kinesis.Record{
+		records[i] = types.Record{
 			ApproximateArrivalTimestamp: record.ApproximateArrivalTimestamp,
 			Data:                        r.GetData(),
 			EncryptionType:              record.EncryptionType,
-			PartitionKey:                &dest.PartitionKeyTable[r.GetPartitionKeyIndex()],
+			PartitionKey:                aws.String(dest.PartitionKeyTable[r.GetPartitionKeyIndex()]),
 			SequenceNumber:              record.SequenceNumber,
 		}
 	}
@@ -192,7 +196,7 @@ var deaggregate = func(record *kinesis.Record) []*kinesis.Record {
 
 const recordDatetimeFormat = "2006-01-02 15:04:05"
 
-var printOneRecord = func(out io.Writer, stream string, shard *kinesis.Shard, record *kinesis.Record, compress string, verbose bool) {
+var printOneRecord = func(out io.Writer, stream string, shard types.Shard, record types.Record, compress string, verbose bool) {
 	var data []byte
 	if compress == "zlib" {
 		data = decompressZlib(record.Data)
@@ -202,7 +206,7 @@ var printOneRecord = func(out io.Writer, stream string, shard *kinesis.Shard, re
 	datetime := record.ApproximateArrivalTimestamp.Format(recordDatetimeFormat)
 	message := string(bytes.TrimSuffix(data, []byte("\n")))
 	if verbose {
-		fmt.Fprintln(out, datetime, stream, *shard.ShardId, *record.SequenceNumber, message)
+		fmt.Fprintln(out, datetime, stream, aws.ToString(shard.ShardId), aws.ToString(record.SequenceNumber), message)
 	} else {
 		fmt.Fprintln(out, datetime, message)
 	}
@@ -216,7 +220,7 @@ var decompressZlib = func(data []byte) []byte {
 	}
 	defer z.Close()
 
-	out, err := ioutil.ReadAll(z)
+	out, err := io.ReadAll(z)
 	if err != nil {
 		return data
 	}

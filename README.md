@@ -1,11 +1,13 @@
 # kitkat
 
-[![Build Status](https://travis-ci.org/waltzofpearls/kitkat.svg?branch=master)](https://travis-ci.org/waltzofpearls/kitkat)
-[![Go Report Card](https://goreportcard.com/badge/github.com/waltzofpearls/kitkat)](https://goreportcard.com/report/github.com/waltzofpearls/kitkat)
+[![CI](https://github.com/tabacco/kitkat/actions/workflows/ci.yml/badge.svg)](https://github.com/tabacco/kitkat/actions/workflows/ci.yml)
+[![Go Report Card](https://goreportcard.com/badge/github.com/tabacco/kitkat)](https://goreportcard.com/report/github.com/tabacco/kitkat)
 
 <img align="left" alt="kitkat-logo" src="https://user-images.githubusercontent.com/965430/48188837-84ef3680-e2f3-11e8-9ccb-006d317be756.png">
 
 Kitkat is a command line Kinesis Streams producer and consumer.
+
+This is a maintained fork of [waltzofpearls/kitkat](https://github.com/waltzofpearls/kitkat), which is no longer maintained.
 
 In producer mode kitkat reads messages from stdin, delimited with new line (\n), and produces them
 to the provided Kinesis Streams (--stream or -s)
@@ -17,10 +19,10 @@ currently under development.
 
 ## Getting started
 
-To install kitkat locally, make sure you have Go 1.10+ on your computer, and then run
+To install kitkat locally, make sure you have Go 1.27+ on your computer, and then run
 
 ```shell
-go get -u github.com/waltzofpearls/kitkat
+go install github.com/tabacco/kitkat@latest
 ```
 
 To see the usage of kitkat, run

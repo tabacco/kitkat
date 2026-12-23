@@ -1,14 +1,14 @@
 package command
 
 import (
+	"context"
 	"fmt"
 	"os"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/kinesis"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/kinesis"
 	"github.com/spf13/cobra"
-	"github.com/waltzofpearls/kitkat/producer"
+	"github.com/tabacco/kitkat/producer"
 )
 
 func init() {
@@ -33,11 +33,12 @@ func produce(p *producer.Producer) runFunc {
 			os.Exit(1)
 		}
 		p.Verbose = verbose
-		p.Client = kinesis.New(
-			session.New(&aws.Config{
-				Region: aws.String(p.Region),
-			}),
-		)
+		cfg, err := config.LoadDefaultConfig(context.TODO(), config.WithRegion(p.Region))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR:", err)
+			os.Exit(1)
+		}
+		p.Client = kinesis.NewFromConfig(cfg)
 		p.Source = os.Stdin
 		if err := p.Write(); err != nil {
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
