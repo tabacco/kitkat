@@ -24,7 +24,7 @@ func init() {
 	cmd.Flags().StringVarP(&c.Region, "region", "r", "us-west-2", "AWS region")
 	cmd.Flags().StringVarP(&c.Iterator, "iterator", "I", "LATEST", "Iterator type: LATEST, TRIM_HORIZON, AT_SEQUENCE_NUMBER or AT_TIMESTAMP")
 	cmd.Flags().Int32VarP(&c.Limit, "limit", "l", 500, "Limit records length of each GetRecords request")
-	cmd.Flags().Int64VarP(&c.Interval, "interval", "i", 100, "Interval in milliseconds between each GetRecords request")
+	cmd.Flags().Int64VarP(&c.Interval, "interval", "i", 200, "Interval in milliseconds between each GetRecords request (Kinesis allows 5 per second per shard)")
 	cmd.Flags().StringVarP(&c.Since, "since", "t", "", "Show records since timestamp (e.g. 2016-04-20T12:00:00+09:00) when iterator type is AT_TIMESTAMP")
 	cmd.Flags().StringVarP(&c.Compress, "compress", "c", "none", "Compression method used in data records")
 }

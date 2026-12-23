@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kinesis"
 	"github.com/aws/aws-sdk-go-v2/service/kinesis/types"
 	"github.com/stretchr/testify/assert"
@@ -51,6 +52,11 @@ func TestRead(t *testing.T) {
 			name:           "cannot parse timestamp",
 			iterator:       "AT_TIMESTAMP",
 			since:          "invalid-timestamp",
+			expectAnyError: true,
+		},
+		{
+			name:           "AT_TIMESTAMP without since",
+			iterator:       "AT_TIMESTAMP",
 			expectAnyError: true,
 		},
 		{
@@ -172,6 +178,16 @@ func TestReadOneShard(t *testing.T) {
 			expectAnyError: true,
 		},
 		{
+			name:    "shard closed (nil iterator)",
+			verbose: false,
+			mockClient: &mockKinesis{
+				getShardIteratorFunc: func(input *kinesis.GetShardIteratorInput) (*kinesis.GetShardIteratorOutput, error) {
+					return &kinesis.GetShardIteratorOutput{}, nil
+				},
+			},
+			expectAnyError: true,
+		},
+		{
 			name:    "cannot get records from shard",
 			verbose: false,
 			mockClient: &mockKinesis{
@@ -195,7 +211,7 @@ func TestReadOneShard(t *testing.T) {
 		c.readOneShard("fake-stream", types.Shard{
 			ShardId:             &fakeShardID,
 			SequenceNumberRange: &types.SequenceNumberRange{},
-		}, time.Now())
+		}, nil)
 		err := <-c.errChan
 		if test.expectAnyError {
 			assert.Error(t, err, "test [%s] failed", test.name)
@@ -432,4 +448,53 @@ func TestPrintOneRecord(t *testing.T) {
 		actual := buf.String()
 		assert.Equal(t, test.expected, actual, "test [%s] failed", test.name)
 	}
+}
+
+func TestDeaggregateMalformed(t *testing.T) {
+	valid, err := createAggregateRecord([]types.Record{{PartitionKey: aws.String("k"), Data: []byte("d")}})
+	require.NoError(t, err)
+
+	badChecksum := bytes.Clone(valid.Data)
+	badChecksum[len(badChecksum)-1] ^= 0xFF
+
+	idx := uint64(5)
+	badIndex, err := proto.Marshal(&aggregated.AggregatedRecord{
+		PartitionKeyTable: []string{"k"},
+		Records:           []*aggregated.Record{{PartitionKeyIndex: &idx, Data: []byte("d")}},
+	})
+	require.NoError(t, err)
+	sum := md5.Sum(badIndex)
+	badIndexData := append(append(append([]byte{}, magicNumber...), badIndex...), sum[:]...)
+
+	for name, data := range map[string][]byte{
+		"shorter than magic number + checksum": append(append([]byte{}, magicNumber...), 'x'),
+		"checksum mismatch":                    badChecksum,
+		"partition key index out of range":     badIndexData,
+	} {
+		record := types.Record{Data: data}
+		assert.Equal(t, []types.Record{record}, deaggregate(record), name)
+	}
+}
+
+func TestDescribeStreamPaginates(t *testing.T) {
+	c := New()
+	c.Client = &mockKinesis{
+		describeStreamFunc: func(input *kinesis.DescribeStreamInput) (*kinesis.DescribeStreamOutput, error) {
+			if input.ExclusiveStartShardId == nil {
+				return &kinesis.DescribeStreamOutput{StreamDescription: &types.StreamDescription{
+					Shards:        []types.Shard{{ShardId: aws.String("shard-1")}},
+					HasMoreShards: aws.Bool(true),
+				}}, nil
+			}
+			assert.Equal(t, "shard-1", *input.ExclusiveStartShardId)
+			return &kinesis.DescribeStreamOutput{StreamDescription: &types.StreamDescription{
+				Shards:        []types.Shard{{ShardId: aws.String("shard-2")}},
+				HasMoreShards: aws.Bool(false),
+			}}, nil
+		},
+	}
+	out, err := c.describeStream("s")
+	require.NoError(t, err)
+	require.Len(t, out.StreamDescription.Shards, 2)
+	assert.Equal(t, "shard-2", *out.StreamDescription.Shards[1].ShardId)
 }
