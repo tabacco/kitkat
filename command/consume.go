@@ -1,12 +1,12 @@
 package command
 
 import (
+	"context"
 	"fmt"
 	"os"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/kinesis"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/kinesis"
 	"github.com/spf13/cobra"
 	"github.com/waltzofpearls/kitkat/consumer"
 )
@@ -23,7 +23,7 @@ func init() {
 	cmd.Flags().StringVarP(&c.Stream, "stream", "s", "", "Kinesis stream name")
 	cmd.Flags().StringVarP(&c.Region, "region", "r", "us-west-2", "AWS region")
 	cmd.Flags().StringVarP(&c.Iterator, "iterator", "I", "LATEST", "Iterator type: LATEST, TRIM_HORIZON, AT_SEQUENCE_NUMBER or AT_TIMESTAMP")
-	cmd.Flags().Int64VarP(&c.Limit, "limit", "l", 500, "Limit records length of each GetRecords request")
+	cmd.Flags().Int32VarP(&c.Limit, "limit", "l", 500, "Limit records length of each GetRecords request")
 	cmd.Flags().Int64VarP(&c.Interval, "interval", "i", 100, "Interval in milliseconds between each GetRecords request")
 	cmd.Flags().StringVarP(&c.Since, "since", "t", "", "Show records since timestamp (e.g. 2016-04-20T12:00:00+09:00) when iterator type is AT_TIMESTAMP")
 	cmd.Flags().StringVarP(&c.Compress, "compress", "c", "none", "Compression method used in data records")
@@ -36,11 +36,12 @@ func consume(c *consumer.Consumer) runFunc {
 			os.Exit(1)
 		}
 		c.Verbose = verbose
-		c.Client = kinesis.New(
-			session.New(&aws.Config{
-				Region: aws.String(c.Region),
-			}),
-		)
+		cfg, err := config.LoadDefaultConfig(context.TODO(), config.WithRegion(c.Region))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR:", err)
+			os.Exit(1)
+		}
+		c.Client = kinesis.NewFromConfig(cfg)
 		if err := c.Read(); err != nil {
 			fmt.Fprintln(os.Stderr, "ERROR:", err)
 			os.Exit(1)

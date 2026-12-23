@@ -2,15 +2,20 @@ package producer
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"io"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/kinesis"
-	"github.com/aws/aws-sdk-go/service/kinesis/kinesisiface"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/kinesis"
 )
+
+// KinesisAPI is the subset of the kinesis client used by Producer.
+type KinesisAPI interface {
+	PutRecord(context.Context, *kinesis.PutRecordInput, ...func(*kinesis.Options)) (*kinesis.PutRecordOutput, error)
+}
 
 type Producer struct {
 	Stream       string
@@ -19,7 +24,7 @@ type Producer struct {
 	Verbose      bool
 	PartitionKey string
 
-	Client kinesisiface.KinesisAPI
+	Client KinesisAPI
 	Source io.Reader
 }
 
@@ -36,16 +41,17 @@ func (p *Producer) Write() error {
 }
 
 func (p *Producer) write(message string) {
-	out, err := p.Client.PutRecord(&kinesis.PutRecordInput{
+	out, err := p.Client.PutRecord(context.TODO(), &kinesis.PutRecordInput{
 		Data:         []byte(message),
 		StreamName:   aws.String(p.Stream),
 		PartitionKey: aws.String(p.partitionKey()),
 	})
 	if err != nil {
 		fmt.Println("ERROR:", err)
+		return
 	}
 	if p.Verbose {
-		fmt.Println(*out.ShardId, *out.SequenceNumber)
+		fmt.Println(aws.ToString(out.ShardId), aws.ToString(out.SequenceNumber))
 		fmt.Println("---")
 	}
 
